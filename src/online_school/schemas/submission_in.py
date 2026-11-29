@@ -36,7 +36,7 @@ class SubmissionInput(BaseModel):
     schema_version: int
     submission_id: str
     student_id: str
-    assigment_id: str
+    assignment_id: str
     submitted_at: str
     text: str
     code: str
@@ -51,7 +51,7 @@ class SubmissionInput(BaseModel):
         return value
 
     @field_validator("submission_id", "student_id",
-                     "assigment_id", "template_id")
+                     "assignment_id", "template_id")
     @classmethod
     def identifiers(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():

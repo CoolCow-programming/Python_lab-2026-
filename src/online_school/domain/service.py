@@ -7,7 +7,6 @@ from .errors import ErrorCode, SubmissionError
 from .hashing import submission_hash
 from .validation import parse_submission
 
-
 if TYPE_CHECKING:
     from ..adapters.repository import SubmissionRepository
 

@@ -9,7 +9,7 @@ from .models import AIDeclaration, Submission
 
 SUBMISSION_FIELD = {
     "schema_version", "submission_id", "student_id",
-    "assigment_id", "submitted_at", "text", "code",
+    "assignment_id", "submitted_at", "text", "code",
     "template_id", "ai_declaration"
 }
 
@@ -123,7 +123,7 @@ def parse_submission(raw: object) -> Submission:
         schema_version=version,
         submission_id=require_string(data["submission_id"], "submission_id"),
         student_id=require_string(data["student_id"], "student_id"),
-        assigment_id=require_string(data["assigment_id"], "assigment_id"),
+        assignment_id=require_string(data["assignment_id"], "assignment_id"),
         submitted_at=validate_timestamp(data["submitted_at"]),
         text=text,
         code=source_code,

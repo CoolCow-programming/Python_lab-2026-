@@ -29,3 +29,7 @@ class SubmissionError(Exception):
             "field": self.field,
             "message": self.message,
         }
+
+
+class AnalysisError(Exception):
+    pass

@@ -1,0 +1,1 @@
+{"schema_version":1,"submission_id":"sub-001","student_id":"student-001","assignment_id":"assignment-01","submitted_at":"2026-09-01T10:00:00+03:00","text":"Решение задания","code":"print('Hello world')\nprint(2 + 2)","template_id":"template-01","ai_declaration":{"used":false,"tool":null,"purpose":null,"verified_by_student":true}}

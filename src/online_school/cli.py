@@ -3,14 +3,19 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from .adapters.sources import JSONLSource, SubmissionSource
-from .app.build import build_aplication
+from .app.build import build_application
 from .domain.errors import ErrorCode, SubmissionError
+from .domain.analysis import AnalysisContext
+from .domain.models import Assignment
+from .analyzers.service import AnalysisService, AnalysisError
+
+
 from .schemas.submission_in import SubmissionInput
 
 
@@ -40,7 +45,7 @@ def import_source(source: SubmissionSource, app) -> ImportSummary:
                 continue
             try:
                 dto = SubmissionInput.model_validate(record.raw)
-                result = app.submission_servise.accept(dto.model_dump())
+                result = app.submission_service.accept(dto.model_dump())
             except ValidationError as exc:
                 first_err = exc.errors()[0]
                 summary.errors.append({
@@ -67,10 +72,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="JSONL импорт")
     imp.add_argument("path", type=Path)
+    analyze = sub.add_parser("analyze", help="Анализ работ")
+    analyze.add_argument("path", type=Path)
+    analyze.add_argument("analyzer_id")
+    analyze.add_argument("assignment_id")
+    analyze.add_argument("--template", default="")
     args = parser.parse_args(argv)
 
     if args.command == "import":
-        app = build_aplication()
+        app = build_application()
         try:
             source = JSONLSource(args.path)
             summary = import_source(source, app)
@@ -80,8 +90,52 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False), file=sys.stderr)
             return 2
         print(json.dumps(summary.to_dict(), ensure_ascii=False, indent=2))
+        
         return 1 if summary.errors else 0
+
+    if args.command == "analyze":
+        app = build_application()
+
+        assignment = Assignment(
+            assignment_id=args.assignment_id,
+            allowed_template=args.template,
+            requirements=(),
+        )
+
+        context = AnalysisContext(assignment=assignment)
+
+        try:
+            source = JSONLSource(args.path)
+            summary = import_source(source, app)
+
+            reports = []
+
+            for submission_id in summary.accepted:
+                report = app.analysis_service.run(
+                    submission_id,
+                    args.analyzer_id,
+                    context,
+                )
+                reports.append(asdict(report))
+
+        except (OSError, UnicodeError, AnalysisError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+        print(json.dumps(
+            {
+                "import": summary.to_dict(),
+                "reports": reports,
+            },
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        ))
+
+        return 1 if summary.errors else 0
+
     return 0
+
 
 
 if __name__ == "__main__":
