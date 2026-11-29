@@ -1,2 +1,4 @@
 # Python_lab-2026-
 project for lab
+all changes in develop branch
+Все изменения в ветке develop
