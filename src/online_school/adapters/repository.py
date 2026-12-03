@@ -9,6 +9,7 @@ from .. domain.models import Submission
 class SubmissionRepository(Protocol):
     def get(self, submission_id: str) -> Submission | None: ...
     def add(self, submission: Submission) -> None: ...
+    def all(self) -> tuple[Submission, ...]: ...
 
 
 class InMemorySubmissionRepository:
@@ -26,3 +27,6 @@ class InMemorySubmissionRepository:
 
     def __len__(self) -> int:
         return len(self._items)
+
+    def all(self) -> tuple[Submission, ...]:
+        return tuple(self._items.values())
