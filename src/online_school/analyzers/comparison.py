@@ -4,6 +4,7 @@ from ..domain.comparison import ComparisonResult
 from ..domain.analysis import Evidence
 from .features import InvalidCodeError
 from .cache import FeatureCache
+from .index import TokenIndex
 from .similarity import jaccard_similarity
 from .template import template_ranges
 
@@ -181,3 +182,32 @@ class ComprasionService:
             )
         )
         return tuple(results[:k])
+
+    def top_k_indexed(
+        self,
+        submission: Submission,
+        candidates: Iterable[Submission],
+        assignment: Assignment,
+        index: TokenIndex,
+        k: int = 5,
+        min_common_tokens: int = 1,
+    ) -> tuple[ComparisonResult, ...]:
+
+        candidate_ids = index.find_candidates(
+            submission,
+            assignment,
+            min_common_tokens=min_common_tokens,
+        )
+
+        filtered_candidates = (
+            candidate
+            for candidate in candidates
+            if candidate.submission_id in candidate_ids
+        )
+
+        return self.top_k(
+            submission,
+            filtered_candidates,
+            assignment,
+            k=k,
+        )
