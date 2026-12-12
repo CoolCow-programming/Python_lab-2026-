@@ -45,7 +45,8 @@ def compare_codes(service, assignment, first, second, template=""):
 def indexed_search(service, assignment, first, candidates, **kwargs):
     index = TokenIndex()
     index.build(candidates, assignment)
-    return service.top_k_indexed(first, candidates, assignment, index, **kwargs)
+    return service.top_k_indexed(
+        first, candidates, assignment, index, **kwargs)
 
 
 @pytest.fixture(params=["baseline", "indexed"])
@@ -68,33 +69,43 @@ def search(request, service, assignment):
          "import math\nprint(math.pi)", None, "insufficient_data", 0, 0),
         ("x = 1 + 2", "y = 1 + 2", "", 0.5, "ok", 2, 4),
     ],
-    ids=["identical", "different", "empty", "invalid", "template-only", "renamed"],
+    ids=["identical", "different", "empty",
+         "invalid", "template-only", "renamed"],
 )
 def test_compare_score(service, assignment, first, second, template,
                        score, status, intersection, union):
     result = compare_codes(service, assignment, first, second, template)
     assert (result.score, result.status) == (score, status)
-    assert (result.intersection_size, result.union_size) == (intersection, union)
+    assert (result.intersection_size,
+            result.union_size) == (intersection, union)
 
 
-@pytest.mark.parametrize("case", ["self", "same-student", "different-tasks", "wrong-task"])
-def test_compare_rejects_invalid_pair(service, assignment, case):
+@pytest.mark.parametrize(
+    "second, assignment_id",
+    [
+        (make_submission(1, "x = 1"), "task-1"),
+        (make_submission(2, "x = 2", student=1), "task-1"),
+        (make_submission(2, "x = 1", assignment_id="task-2"), "task-1"),
+        (make_submission(2, "x = 1"), "task-2"),
+    ],
+    ids=["self", "same-student", "different-tasks", "wrong-task"],
+)
+def test_compare_rejects_invalid_pair(
+    service, assignment, second, assignment_id,
+):
     first = make_submission(1, "x = 1")
-    second = make_submission(2, "x = 1")
-    if case == "self":
+    assignment = replace(assignment, assignment_id=assignment_id)
+
+    if second.submission_id == first.submission_id:
         second = first
-    elif case == "same-student":
-        second = make_submission(2, "x = 2", student=1)
-    elif case == "different-tasks":
-        second = replace(second, assignment_id="task-2")
-    else:
-        assignment = replace(assignment, assignment_id="task-2")
+
     with pytest.raises(ValueError):
         service.compare(first, second, assignment)
 
 
 def evidence_rows(evidence):
-    return [(e.submission_id, e.field, e.start_line, e.end_line) for e in evidence]
+    return [(e.submission_id, e.field,
+             e.start_line, e.end_line) for e in evidence]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +134,8 @@ def test_compare_evidence(service, assignment, first, second, template,
         (f"sub-{i}", "code", line, line) for i, line in enumerate(lines, 1)
     ]
     assert evidence_rows(result.template_evidence) == [
-        (f"sub-{i}", "code", line, line) for i, line in enumerate(template_lines, 1)
+        (f"sub-{i}", "code",
+         line, line) for i, line in enumerate(template_lines, 1)
     ]
 
 
@@ -134,25 +146,48 @@ def ranked(results):
 @pytest.mark.parametrize("unrelated", ["y = 10", "print('hello')"])
 def test_top_k_ranking(search, unrelated):
     first = make_submission(1, "x = 1 + 2")
-    candidates = [make_submission(2, unrelated), make_submission(3, "x = 1 + 3"),
+    candidates = [make_submission(2, unrelated),
+                  make_submission(3, "x = 1 + 3"),
                   make_submission(4, "x = 1 + 2")]
-    assert ranked(search(first, candidates, k=2)) == [("sub-4", 1.0), ("sub-3", 0.5)]
+    assert ranked(search(first, candidates, k=2)) == [("sub-4", 1.0),
+                                                      ("sub-3", 0.5)]
 
 
-@pytest.mark.parametrize("code", ["x = 1", "x = 10"])
-def test_top_k_filters_candidates(search, code):
+@pytest.mark.parametrize(
+    "code, extra_candidates",
+    [
+        (
+            "x = 1",
+            [
+                make_submission(2, "x = 1", student=1),
+                make_submission(3, "x = 1", assignment_id="task-2"),
+            ],
+        ),
+        (
+            "x = 10",
+            [
+                make_submission(2, "x = 10", student=1),
+                make_submission(3, "x = 10", assignment_id="task-2"),
+            ],
+        ),
+        (
+            "x = 1 + 2",
+            [
+                make_submission(2, "x = 1 + 2", student=1),
+                make_submission(3, "x = 1 + 3", student=1),
+            ],
+        ),
+    ],
+    ids=["filter-basic", "filter-alternative", "repeated-versions"],
+)
+def test_top_k_filters_candidates(search, code, extra_candidates):
     first = make_submission(1, code)
-    candidates = [first, make_submission(2, code, student=1),
-                  make_submission(3, code, assignment_id="task-2"),
-                  make_submission(4, code)]
-    assert ranked(search(first, candidates)) == [("sub-4", 1.0)]
+    candidates = [
+        first,
+        *extra_candidates,
+        make_submission(4, code, student=2),
+    ]
 
-
-def test_top_k_repeated_versions(search):
-    first = make_submission(1, "x = 1 + 2")
-    candidates = [first, make_submission(2, first.code, student=1),
-                  make_submission(3, "x = 1 + 3", student=1),
-                  make_submission(4, first.code, student=2)]
     assert ranked(search(first, candidates)) == [("sub-4", 1.0)]
 
 
@@ -170,7 +205,8 @@ def test_top_k_invalid_k(search):
 def test_top_k_equal_scores(search):
     first = make_submission(1, "x = 1")
     candidates = [make_submission(i, first.code) for i in (3, 2)]
-    assert ranked(search(first, candidates)) == [("sub-2", 1.0), ("sub-3", 1.0)]
+    assert ranked(search(first, candidates)) == [("sub-2", 1.0),
+                                                 ("sub-3", 1.0)]
 
 
 def test_compare_uses_cache(service, assignment):
@@ -184,9 +220,11 @@ def test_compare_uses_cache(service, assignment):
 
 def test_indexed_matches_baseline(service, assignment):
     first = make_submission(1, "x = 1 + 2")
-    candidates = [make_submission(2, first.code), make_submission(3, "x = 1 + 3"),
+    candidates = [make_submission(2, first.code),
+                  make_submission(3, "x = 1 + 3"),
                   make_submission(4, "print('hello')")]
-    assert indexed_search(service, assignment, first, candidates, k=2) == service.top_k(
+    assert indexed_search(service, assignment, first,
+                          candidates, k=2) == service.top_k(
         first, candidates, assignment, k=2
     )
 
@@ -199,7 +237,8 @@ def test_indexed_no_candidates(service, assignment):
 
 def test_indexed_reduces_comparisons(service, assignment, monkeypatch):
     first = make_submission(1, "x = 10")
-    candidates = [make_submission(2, first.code), make_submission(3, "print('hello')"),
+    candidates = [make_submission(2, first.code),
+                  make_submission(3, "print('hello')"),
                   make_submission(4, "pass")]
     original_compare = service.compare
     calls = 0

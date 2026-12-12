@@ -16,25 +16,19 @@ def test_valid_submission(valid_raw_data):
     assert sub.text == "Текст"
 
 
-def test_empty_studetn_id(bad_student_id):
+@pytest.mark.parametrize("field, value", [
+    ("student_id", "   "),
+    ("submitted_at", "2026-09-01T10:01:00"),
+    ("unknown", "typo"),
+])
+def test_invalid_submission(valid_raw_data, field, value):
+    valid_raw_data[field] = value
+
     with pytest.raises(SubmissionError) as exc:
-        parse_submission(bad_student_id)
+        parse_submission(valid_raw_data)
+
     assert exc.value.code == ErrorCode.SCHEMA_ERROR
-    assert exc.value.field == "student_id"
-
-
-def test_invalid_timestamp(bad_timestamp):
-    with pytest.raises(SubmissionError) as exc:
-        parse_submission(bad_timestamp)
-    assert exc.value.code == ErrorCode.SCHEMA_ERROR
-    assert exc.value.field == "submitted_at"
-
-
-def test_unknown_field(unknown_field):
-    with pytest.raises(SubmissionError) as exc:
-        parse_submission(unknown_field)
-    assert exc.value.code == ErrorCode.SCHEMA_ERROR
-    assert exc.value.field == "unknown"
+    assert exc.value.field == field
 
 
 def test_input_immutability(valid_raw_data):
@@ -43,15 +37,14 @@ def test_input_immutability(valid_raw_data):
     assert valid_raw_data == original
 
 
-def test_broken_json():
+@pytest.mark.parametrize("raw", [
+    '{"broken": ',
+    '{"id": "1", "id": "2"}',
+], ids=["broken_json", "repeated_keys"])
+def test_invalid_json(raw):
     with pytest.raises(SubmissionError) as exc:
-        decode_json('{"broken": ')
-    assert exc.value.code == ErrorCode.INVALID_JSON
+        decode_json(raw)
 
-
-def test_repeated_keys():
-    with pytest.raises(SubmissionError) as exc:
-        decode_json('{"id": "1", "id": "2"}')
     assert exc.value.code == ErrorCode.INVALID_JSON
 
 

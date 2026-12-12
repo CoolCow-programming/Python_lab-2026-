@@ -1,7 +1,7 @@
-import copy
 import pytest
 
-from online_school.domain.models import Submission, Assignment
+from online_school.domain.models import Assignment
+from online_school.domain.job import AnalysisJob
 from online_school.domain.analysis import AnalysisContext
 from online_school.domain.validation import parse_submission
 
@@ -27,27 +27,6 @@ def valid_raw_data():
 
 
 @pytest.fixture
-def bad_student_id(valid_raw_data):
-    data = copy.deepcopy(valid_raw_data)
-    data["student_id"] = "   "
-    return data
-
-
-@pytest.fixture
-def bad_timestamp(valid_raw_data):
-    data = copy.deepcopy(valid_raw_data)
-    data["submitted_at"] = "2026-09-01T10:01:00"
-    return data
-
-
-@pytest.fixture
-def unknown_field(valid_raw_data):
-    data = copy.deepcopy(valid_raw_data)
-    data["unknown"] = "typo"
-    return data
-
-
-@pytest.fixture
 def valid_submission(valid_raw_data):
     return parse_submission(valid_raw_data)
 
@@ -60,3 +39,23 @@ def analysis_content():
         requirements=("Выполнить задание",),
     )
     return AnalysisContext(assignment=assignment)
+
+
+@pytest.fixture
+def make_job():
+    def factory(**kwargs):
+        defaults = {
+            "job_id": "job-1",
+            "submission_id": "sub-1",
+            "submission_hash": "submission-hash",
+            "analyzer_id": "test-analyzer",
+            "config_hash": "config-hash",
+        }
+        return AnalysisJob(**(defaults | kwargs))
+
+    return factory
+
+
+@pytest.fixture
+def job(make_job):
+    return make_job()

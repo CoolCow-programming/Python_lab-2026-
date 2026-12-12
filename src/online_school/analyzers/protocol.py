@@ -14,3 +14,17 @@ class Analyzer(Protocol):
                 submission: Submission,
                 context: AnalysisContext
                 ) -> AnalysisReport: ...
+
+
+class AsyncAnalyzer(Protocol):
+    @property
+    def analyzer_id(self) -> str: ...
+
+    @property
+    def analyzer_version(self) -> str: ...
+
+    async def analyze(
+        self,
+        submission: Submission,
+        context: AnalysisContext,
+    ) -> AnalysisReport: ...

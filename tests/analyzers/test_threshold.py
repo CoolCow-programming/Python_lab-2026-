@@ -53,13 +53,20 @@ def test_select_threshold(pairs, thresholds, expected):
 
 
 @pytest.mark.parametrize(
-    "pairs, thresholds",
+    "pairs,thresholds",
     [
         ([], [0.5]),
         ([(True, None)], [0.5]),
         ([(True, 0.8)], []),
         ([(True, 0.8)], [-0.1]),
         ([(True, 0.8)], [1.1]),
+    ],
+    ids=[
+        "empty_pairs",
+        "undefined_score",
+        "empty_thresholds",
+        "negative_threshold",
+        "threshold_above_one",
     ],
 )
 def test_invalid_selection(pairs, thresholds):

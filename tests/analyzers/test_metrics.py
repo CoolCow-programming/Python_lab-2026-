@@ -59,6 +59,7 @@ def test_invalid_threshold(threshold):
         (True, None, EvaluationMetrics(undefined=1)),
         (False, None, EvaluationMetrics(undefined=1)),
     ],
+    ids=["tp", "fp", "tn", "fn", "undefined_positive", "undefined_negative"],
 )
 def test_evaluate_pair(actual, score, expected):
     assert evaluate([(actual, score)], 0.5) == expected
@@ -82,21 +83,28 @@ def test_metrics(metrics, precision, recall, f1, undefined_rate):
     assert metrics.undefined_rate == undefined_rate
 
 
-def test_evaluate_multiple_pairs():
-    pairs = [
-        (True, 0.9),
-        (False, 0.8),
-        (False, 0.1),
-        (True, 0.3),
-        (True, None),
-    ]
-
+@pytest.mark.parametrize(
+    "pairs, expected, total, undefined_rate",
+    [
+        (
+            [
+                (True, 0.9),
+                (False, 0.8),
+                (False, 0.1),
+                (True, 0.3),
+                (True, None),
+            ],
+            EvaluationMetrics(1, 1, 1, 1, 1),
+            5,
+            0.2,
+        ),
+        ([], EvaluationMetrics(), 0, None),
+    ],
+    ids=["multiple_pairs", "empty"],
+)
+def test_evaluate(pairs, expected, total, undefined_rate):
     result = evaluate(iter(pairs), threshold=0.5)
 
-    assert result == EvaluationMetrics(1, 1, 1, 1, 1)
-    assert result.total == 5
-    assert result.undefined_rate == 0.2
-
-
-def test_evaluate_empty():
-    assert evaluate([], 0.5) == EvaluationMetrics()
+    assert result == expected
+    assert result.total == total
+    assert result.undefined_rate == undefined_rate

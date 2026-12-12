@@ -42,6 +42,20 @@ class AnalysisReport:
     review_requiered: bool
 
 
+def analysis_config_hash(
+    context: AnalysisContext,
+    analyzer_id: str,
+    version: str,
+) -> str:
+    return stable_hash(
+        {
+            "assignment_id": context.assignment.assignment_id,
+            "analyzer_id": analyzer_id,
+            "analyzer_version": version,
+        }
+    )
+
+
 def make_report(
         submission: Submission,
         context: AnalysisContext,
@@ -50,11 +64,11 @@ def make_report(
         findings: tuple[Finding, ...],
         review_required: bool = False
 ) -> AnalysisReport:
-    config_hash = stable_hash(
-        {"assignment_id": context.assignment.assignment_id,
-         "analyzer_id": analyzer_id,
-         "analyzer_version": version}
-        )
+    config_hash = analysis_config_hash(
+        context,
+        analyzer_id,
+        version,
+    )
     return AnalysisReport(
         report_id=str(uuid4()),
         submission_id=submission.submission_id,

@@ -9,17 +9,26 @@ from online_school.adapters.sources import (
 )
 
 
+@pytest.fixture
+def make_jsonl_source(tmp_path):
+    def factory(content):
+        path = tmp_path / "submissions.jsonl"
+        path.write_text(content, encoding="utf-8")
+        return JSONLSource(path)
+
+    return factory
+
+
 @pytest.mark.parametrize("source_type", ["memory", "jsonl"])
-def test_source_contract(source_type, tmp_path, valid_raw_data):
+def test_source_contract(
+    source_type, valid_raw_data, make_jsonl_source,
+):
     if source_type == "memory":
         source = InMemorySource([valid_raw_data])
     else:
-        path = tmp_path / "submissions.jsonl"
-        path.write_text(
-            json.dumps(valid_raw_data, ensure_ascii=False) + "\n",
-            encoding="utf-8",
+        source = make_jsonl_source(
+            json.dumps(valid_raw_data, ensure_ascii=False) + "\n"
         )
-        source = JSONLSource(path)
 
     with source.open() as records:
         result = list(records)
@@ -45,14 +54,10 @@ def test_memory_source_protects_data():
         assert next(records).raw == {"text": "original"}
 
 
-def test_jsonl_source_closes_file(tmp_path):
-    path = tmp_path / "submissions.jsonl"
-    path.write_text(
-        '{"text": "first"}\n{"text": "second"}\n',
-        encoding="utf-8",
+def test_jsonl_source_closes_file(make_jsonl_source):
+    source = make_jsonl_source(
+        '{"text": "first"}\n{"text": "second"}\n'
     )
-
-    source = JSONLSource(path)
 
     with source.open() as records:
         assert next(records).line_no == 1
@@ -60,14 +65,8 @@ def test_jsonl_source_closes_file(tmp_path):
     assert source.last_closed is True
 
 
-def test_jsonl_source_closes_file_on_error(tmp_path):
-    path = tmp_path / "submissions.jsonl"
-    path.write_text(
-        '{"text": "example"}\n',
-        encoding="utf-8",
-    )
-
-    source = JSONLSource(path)
+def test_jsonl_source_closes_file_on_error(make_jsonl_source):
+    source = make_jsonl_source('{"text": "example"}\n')
 
     with pytest.raises(RuntimeError):
         with source.open() as records:
@@ -77,14 +76,10 @@ def test_jsonl_source_closes_file_on_error(tmp_path):
     assert source.last_closed is True
 
 
-def test_jsonl_source_handles_invalid_json(tmp_path):
-    path = tmp_path / "submissions.jsonl"
-    path.write_text(
-        'invalid json\n{"text": "valid"}\n',
-        encoding="utf-8",
+def test_jsonl_source_handles_invalid_json(make_jsonl_source):
+    source = make_jsonl_source(
+        'invalid json\n{"text": "valid"}\n'
     )
-
-    source = JSONLSource(path)
 
     with source.open() as records:
         result = list(records)

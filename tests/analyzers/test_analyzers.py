@@ -1,4 +1,5 @@
 import pytest
+import copy
 from online_school.analyzers.length import (
     LengthAnalyzer,
     nonempty_line_numbers,
@@ -14,6 +15,23 @@ from online_school.domain.errors import AnalysisError
 from online_school.analyzers.declaration import DeclarationAnalyzer
 
 
+@pytest.fixture
+def make_service():
+    def factory(submissions=(), analyzers=()):
+        repository = InMemorySubmissionRepository()
+        registry = AnalyzerRegistry()
+
+        for submission in submissions:
+            repository.add(submission)
+
+        for analyzer in analyzers:
+            registry.register(analyzer)
+
+        return AnalysisService(repository, registry)
+
+    return factory
+
+
 def test_nonempty_line_numbers():
     content = "Первая строка\n\n \n Третья строка\n"
     assert nonempty_line_numbers(content) == (1, 4)
@@ -26,18 +44,17 @@ def test_length_analyzer_has_correct_id():
     assert analyzer.analyzer_version == "1.0"
 
 
-def test_template_ranges():
-    source = "начало\nx = 1\ny = 2\nконец"
-    template = "x = 1\ny = 2"
-    assert template_ranges(source, template) == ((2, 3),)
-
-
-def test_template_ranges_without_match():
-    assert template_ranges("x = 1", "y = 2") == ()
-
-
-def test_template_ranges_empty_template():
-    assert template_ranges("x = 1", "") == ()
+@pytest.mark.parametrize(
+    "source,template,expected",
+    [
+        ("начало\nx = 1\ny = 2\nконец", "x = 1\ny = 2", ((2, 3),)),
+        ("x = 1", "y = 2", ()),
+        ("x = 1", "", ()),
+    ],
+    ids=["match", "no_match", "empty_template"],
+)
+def test_template_ranges(source, template, expected):
+    assert template_ranges(source, template) == expected
 
 
 def test_registry_register_and_get():
@@ -52,12 +69,8 @@ def test_registry_rejects_duplicate_analyzer():
     registry = AnalyzerRegistry()
     registry.register(LengthAnalyzer())
 
-    try:
+    with pytest.raises(ValueError):
         registry.register(LengthAnalyzer())
-    except ValueError:
-        pass
-    else:
-        assert False, "Expected ValueError"
 
 
 def test_registry_returns_all_analyzers():
@@ -72,16 +85,12 @@ def test_registry_returns_all_analyzers():
 
 
 def test_analysis_service_runs_analyzer(
-        valid_submission,
-        analysis_content,
+    valid_submission, analysis_content, make_service,
 ):
-    repository = InMemorySubmissionRepository()
-    repository.add(valid_submission)
-
-    registry = AnalyzerRegistry()
-    registry.register(LengthAnalyzer())
-
-    service = AnalysisService(repository, registry)
+    service = make_service(
+        submissions=(valid_submission,),
+        analyzers=(LengthAnalyzer(),),
+    )
 
     report = service.run(
         valid_submission.submission_id,
@@ -95,16 +104,50 @@ def test_analysis_service_runs_analyzer(
 
 
 def test_analysis_service_rejects_missing_submission(
-    analysis_content,
+    analysis_content, make_service,
 ):
-    repository = InMemorySubmissionRepository()
-    registry = AnalyzerRegistry()
-    registry.register(LengthAnalyzer())
-
-    service = AnalysisService(repository, registry)
+    service = make_service(analyzers=(LengthAnalyzer(),))
 
     with pytest.raises(AnalysisError):
         service.run("missing-id", "length", analysis_content)
+
+
+def test_analysis_service_rejects_unknown_analyzer(
+    valid_submission, analysis_content, make_service,
+):
+    service = make_service(submissions=(valid_submission,))
+
+    with pytest.raises(AnalysisError):
+        service.run(
+            valid_submission.submission_id,
+            "unknown",
+            analysis_content,
+        )
+
+
+def test_analysis_service_handles_analyzer_error(
+    valid_submission, analysis_content, make_service,
+):
+    class BrokenAnalyzer:
+        analyzer_id = "broken"
+        analyzer_version = "1.0"
+
+        def analyze(self, submission, context):
+            raise RuntimeError("Ошибка анализатора")
+
+    service = make_service(
+        submissions=(valid_submission,),
+        analyzers=(BrokenAnalyzer(),),
+    )
+
+    with pytest.raises(AnalysisError) as exc_info:
+        service.run(
+            valid_submission.submission_id,
+            "broken",
+            analysis_content,
+        )
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
 
 
 def test_declaration_analyzer_reports_ai_usage(
@@ -119,70 +162,6 @@ def test_declaration_analyzer_reports_ai_usage(
     assert report.analyzer_id == "declaration"
     assert len(report.findings) == 1
     assert "AI" in report.findings[0].explanation
-
-
-def test_declaration_analyzer_returns_report(
-    valid_submission,
-    analysis_content,
-):
-    report = DeclarationAnalyzer().analyze(
-        valid_submission,
-        analysis_content,
-    )
-
-    assert report.submission_id == valid_submission.submission_id
-    assert report.assignment_id == analysis_content.assignment.assignment_id
-
-
-
-def test_analysis_service_rejects_unknown_analyzer(
-    valid_submission,
-    analysis_content,
-):
-    repository = InMemorySubmissionRepository()
-    repository.add(valid_submission)
-
-    registry = AnalyzerRegistry()
-    service = AnalysisService(repository, registry)
-
-    with pytest.raises(AnalysisError):
-        service.run(
-            valid_submission.submission_id,
-            "unknown",
-            analysis_content,
-        )
-
-
-def test_analysis_service_handles_analyzer_error(
-    valid_submission,
-    analysis_content,
-):
-    class BrokenAnalyzer:
-        analyzer_id = "broken"
-        analyzer_version = "1.0"
-
-        def analyze(self, submission, context):
-            raise RuntimeError("Ошибка анализатора")
-
-    repository = InMemorySubmissionRepository()
-    repository.add(valid_submission)
-
-    registry = AnalyzerRegistry()
-    registry.register(BrokenAnalyzer())
-
-    service = AnalysisService(repository, registry)
-
-    with pytest.raises(AnalysisError) as exc_info:
-        service.run(
-            valid_submission.submission_id,
-            "broken",
-            analysis_content,
-        )
-
-    assert isinstance(
-        exc_info.value.__cause__,
-        RuntimeError,
-    )
 
 
 @pytest.mark.parametrize(
@@ -230,7 +209,6 @@ def test_analyzer_does_not_modify_submission(
     valid_submission,
     analysis_content,
 ):
-    import copy
 
     original = copy.deepcopy(valid_submission)
 
