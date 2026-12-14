@@ -6,8 +6,20 @@ build-backend = "setuptools.build_meta"
 name = "online_school"
 version = "0.1.0"
 requires-python = ">=3.11"
+
 dependencies = [
-    "pydantic>=2,<3"
+    "pydantic>=2,<3",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.34,<1",
+    "sqlalchemy[asyncio]>=2.0,<3",
+    "asyncpg>=0.31,<1",
+    "alembic>=1.14,<2"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<10",
+    "httpx>=0.28,<1"
 ]
 
 [project.scripts]
@@ -15,4 +27,3 @@ online_school = "online_school.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-

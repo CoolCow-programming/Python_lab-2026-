@@ -1043,3 +1043,132 @@ python benchmark_execution.py
 Принудительная остановка работающего синхронного потока не поддерживается.
 
 Подробное описание архитектуры, методики измерений, результатов и ограничений представлено в REPORT.md.
+
+## Лабораторная работа №3. Этап Б
+
+### Реализованные возможности
+
+- REST API на FastAPI.
+- Хранение сдач, заданий анализа и отчётов в PostgreSQL.
+- Асинхронная работа с БД через SQLAlchemy и asyncpg.
+- Управление схемой базы данных через Alembic.
+- Атомарное сохранение отчёта и статуса succeeded.
+- Идемпотентность запросов запуска анализа.
+- Сохранение истории повторных попыток.
+- Восстановление pending-заданий после перезапуска.
+- Перевод прерванных running-заданий в failed.
+- Ограничение параллельности и размера очереди.
+- Отмена заданий и обработка таймаутов.
+- Разграничение доступа студентов и преподавателей.
+
+### Технологии
+
+- Python 3.14
+- FastAPI
+- Uvicorn
+- PostgreSQL
+- SQLAlchemy
+- asyncpg
+- Alembic
+- Pydantic
+- pytest
+
+### Установка
+
+```cmd
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e ".[dev]"
+```
+
+### Настройка PostgreSQL
+
+Необходимо создать пользователя online_school_user
+и две базы данных:
+
+- online_school — основная база;
+- online_school_test — тестовая база.
+
+Настройка переменных окружения в Windows CMD:
+
+```cmd
+set "DB_HOST=127.0.0.1"
+set "DB_PORT=5432"
+set "DB_USER=online_school_user"
+set "DB_NAME=online_school"
+set /p "DB_PASSWORD=Database password: "
+```
+
+Применение миграций:
+
+```cmd
+python -m alembic upgrade head
+```
+
+### Настройка авторизации
+
+Используются фиксированные учебные токены.
+
+```cmd
+set AUTH_TOKENS={"test-student-token":{"user_id":"student-1","role":"student"},"test-teacher-token":{"user_id":"teacher-1","role":"teacher","assignment_ids":["assignment-1"]}}
+```
+
+Студент имеет доступ только к своим сдачам.
+Преподаватель имеет доступ к сдачам назначенных ему заданий.
+
+### Запуск API
+
+```cmd
+python -m uvicorn online_school.api.main:app --host 127.0.0.1 --port 8000
+```
+
+Swagger UI: http://127.0.0.1:8000/docs
+
+Для авторизации необходимо нажать Authorize
+и ввести соответствующий тестовый токен.
+
+### Маршруты API
+
+| Метод | Маршрут | Назначение |
+|---|---|---|
+| POST | /submissions | Приём сдачи |
+| POST | /submissions/{id}/analysis | Запуск анализа |
+| GET | /jobs/{id} | Получение состояния задания |
+| GET | /submissions/{id}/reports | Получение отчётов |
+| POST | /jobs/{id}/cancel | Отмена задания |
+
+### Параметры выполнения
+
+| Параметр | Значение |
+|---|---:|
+| Максимальная параллельность | 3 |
+| Размер очереди | 20 |
+| Таймаут анализа | 10 секунд |
+
+### Запуск тестов
+
+```cmd
+set "DB_NAME=online_school_test"
+python -m alembic upgrade head
+python -m pytest -q
+```
+
+Отдельная проверка компонентов этапа Б:
+
+```cmd
+python -m pytest tests/test_auth.py -v
+python -m pytest tests/integration/test_persistent_executor.py -v
+python -m pytest tests/integration/test_api.py -v
+```
+
+### Ограничения
+
+- Приложение рассчитано на один процесс сервера.
+- Очередь выполнения находится в памяти,
+  состояние заданий сохраняется в PostgreSQL.
+- Используется учебная токенная авторизация,
+  не предназначенная для промышленной эксплуатации.
+- Прерванные попытки автоматически не повторяются.
+- Синхронные анализаторы выполняются в ThreadPoolExecutor.
+- Работающий поток нельзя принудительно остановить.
+- Пароли базы данных не сохраняются в репозитории.
