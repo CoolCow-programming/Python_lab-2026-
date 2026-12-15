@@ -16,6 +16,7 @@ from online_school.adapters.db.job_repository import (
     PostgreSQLJobRepository,
 )
 from online_school.adapters.db.unit_of_work import transaction
+from online_school.domain.decision import DecisionOutcome, TeacherDecision
 from online_school.domain.analysis import make_report
 from online_school.domain.job import AnalysisJob, JobStatus
 from online_school.domain.attempt import AttemptStatus
@@ -910,5 +911,60 @@ def test_execution_metrics(run_transaction):
         assert sum(
             after["jobs_by_status"].values()
         ) == after["total_jobs"]
+
+    run_transaction(scenario)
+
+
+def test_teacher_decision_history(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+        attempt = await attempts.start(job.job_id)
+
+        await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        first = TeacherDecision(
+            report_id=report.report_id,
+            teacher_id="teacher-1",
+            outcome=DecisionOutcome.NEEDS_CLARIFICATION,
+            rationale="Требуется пояснение",
+        )
+
+        second = TeacherDecision(
+            report_id=report.report_id,
+            teacher_id="teacher-2",
+            outcome=DecisionOutcome.NO_ISSUE,
+            rationale="Нарушений не обнаружено",
+        )
+
+        try:
+            async with transaction(engine) as uow:
+                await uow.decisions.add(first)
+
+            async with transaction(engine) as uow:
+                await uow.decisions.add(second)
+
+            async with transaction(engine) as uow:
+                history = await uow.decisions.get_by_report_id(
+                    report.report_id
+                )
+
+                assert history == [first, second]
+                assert await uow.decisions.get(first.decision_id) == first
+                assert await uow.decisions.get(second.decision_id) == second
+
+        finally:
+            from sqlalchemy import delete
+            from online_school.adapters.db.models import teacher_decisions
+
+            async with engine.begin() as connection:
+                await connection.execute(
+                    delete(teacher_decisions).where(
+                        teacher_decisions.c.report_id == report.report_id
+                    )
+                )
 
     run_transaction(scenario)

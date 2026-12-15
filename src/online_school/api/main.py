@@ -18,6 +18,7 @@ from ..domain.models import Assignment
 from .routes import router
 
 logger = logging.getLogger(__name__)
+logging.getLogger("online_school.execution").setLevel(logging.INFO)
 
 
 def create_app(
@@ -33,6 +34,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(message)s",
+        )
         application = build_persistent_application(
             assignments,
             config=config,

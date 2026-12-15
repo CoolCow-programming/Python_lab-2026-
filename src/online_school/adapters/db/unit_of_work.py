@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from .submission_repository import PostgreSQLSubmissionRepository
 from .job_repository import PostgreSQLJobRepository
+from .decision_repository import PostgreSQLTeacherDecisionRepository
 from .report_repository import PostgreSQLReportRepository
 from .attempt_repository import PostgreSQLExecutionAttemptRepository
 
@@ -16,6 +17,7 @@ class UnitOfWork:
     jobs: PostgreSQLJobRepository
     reports: PostgreSQLReportRepository
     attempts: PostgreSQLExecutionAttemptRepository
+    decisions: PostgreSQLTeacherDecisionRepository
 
 
 @asynccontextmanager
@@ -28,4 +30,5 @@ async def transaction(
             jobs=PostgreSQLJobRepository(connection),
             reports=PostgreSQLReportRepository(connection),
             attempts=PostgreSQLExecutionAttemptRepository(connection),
+            decisions=PostgreSQLTeacherDecisionRepository(connection),
         )

@@ -135,3 +135,33 @@ execution_attempts = Table(
         name="uq_execution_attempts_job_attempt",
     ),
 )
+teacher_decisions = Table(
+    "teacher_decisions",
+    metadata,
+    Column("decision_id", Text, primary_key=True),
+    Column(
+        "report_id",
+        Text,
+        ForeignKey("analysis_reports.report_id"),
+        nullable=False,
+        index=True,
+    ),
+    Column("teacher_id", Text, nullable=False),
+    Column("outcome", Text, nullable=False),
+    Column("rationale", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+    ),
+    CheckConstraint(
+        "outcome IN "
+        "('no_issue', 'needs_clarification', 'policy_violation')",
+        name="ck_teacher_decisions_outcome",
+    ),
+    CheckConstraint(
+        "outcome <> 'policy_violation' "
+        "OR length(btrim(rationale)) > 0",
+        name="ck_teacher_decisions_rationale",
+    ),
+)

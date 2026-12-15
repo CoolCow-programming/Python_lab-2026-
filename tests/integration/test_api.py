@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text
 
+
 from online_school.adapters.auth import TokenAuthAdapter
 from online_school.adapters.db.config import DatabaseConfig
 from online_school.adapters.db.engine import build_engine
@@ -13,6 +14,7 @@ from online_school.adapters.db.models import (
     submissions,
     analysis_jobs,
     analysis_reports,
+    teacher_decisions,
 )
 from online_school.api.main import create_app
 from online_school.domain.models import Assignment
@@ -102,6 +104,18 @@ def api():
                     analysis_jobs.c.job_id
                 ).where(
                     analysis_jobs.c.submission_id == submission_id
+                )
+
+                report_ids = select(
+                    analysis_reports.c.report_id
+                ).where(
+                    analysis_reports.c.job_id.in_(job_ids)
+                )
+
+                await connection.execute(
+                    delete(teacher_decisions).where(
+                        teacher_decisions.c.report_id.in_(report_ids)
+                    )
                 )
 
                 await connection.execute(
@@ -533,3 +547,148 @@ def test_health_database_unavailable(api, monkeypatch):
         assert ready.json() == {"status": "not_ready"}
 
     assert client.get("/health/ready").status_code == 200
+
+
+def create_report_for_decision(client, payload):
+    submission_id = create_submission(client, payload)
+
+    result = start_analysis(client, submission_id)
+    job_id = result["job"]["job_id"]
+
+    job = wait_job(client, job_id)
+    assert job["status"] == "succeeded"
+
+    response = client.get(
+        f"/submissions/{submission_id}/reports",
+        headers=TEACHER,
+    )
+
+    assert response.status_code == 200
+
+    reports = response.json()
+    assert len(reports) == 1
+
+    return reports[0]["report_id"]
+
+
+def test_teacher_decision_workflow(api):
+    client, payload = api
+    report_id = create_report_for_decision(client, payload)
+
+    url = f"/reports/{report_id}/decisions"
+
+    # Анализатор не создаёт решение автоматически.
+    response = client.get(url, headers=TEACHER)
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    # Первое решение преподавателя.
+    response = client.post(
+        url,
+        headers=TEACHER,
+        json={
+            "outcome": "needs_clarification",
+            "rationale": "Требуется пояснение",
+        },
+    )
+
+    assert response.status_code == 201
+
+    first = response.json()
+    assert first["teacher_id"] == "teacher-1"
+    assert first["report_id"] == report_id
+
+    # Второе решение не перезаписывает первое.
+    response = client.post(
+        url,
+        headers=TEACHER,
+        json={
+            "outcome": "no_issue",
+            "rationale": "Пояснение принято",
+        },
+    )
+
+    assert response.status_code == 201
+
+    second = response.json()
+    assert first["decision_id"] != second["decision_id"]
+
+    # Студент получает историю решений по своей работе.
+    response = client.get(url, headers=STUDENT)
+
+    assert response.status_code == 200
+    assert response.json() == [first, second]
+
+
+def test_teacher_decision_requires_rationale(api):
+    client, payload = api
+    report_id = create_report_for_decision(client, payload)
+
+    response = client.post(
+        f"/reports/{report_id}/decisions",
+        headers=TEACHER,
+        json={
+            "outcome": "policy_violation",
+            "rationale": "   ",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_teacher_decision_access(api):
+    client, payload = api
+    report_id = create_report_for_decision(client, payload)
+
+    url = f"/reports/{report_id}/decisions"
+
+    decision = {
+        "outcome": "no_issue",
+        "rationale": "",
+    }
+
+    # Студенты не могут принимать решения.
+    for headers in (STUDENT, OTHER_STUDENT):
+        response = client.post(
+            url,
+            headers=headers,
+            json=decision,
+        )
+
+        assert response.status_code == 403
+
+    # Чужой преподаватель не может принимать решение.
+    response = client.post(
+        url,
+        headers=OTHER_TEACHER,
+        json=decision,
+    )
+
+    assert response.status_code == 404
+
+    # Чужие пользователи не могут читать решения и отчёты.
+    for headers in (OTHER_STUDENT, OTHER_TEACHER):
+        response = client.get(url, headers=headers)
+        assert response.status_code == 404
+
+        response = client.get(
+            f"/submissions/{payload['submission_id']}/reports",
+            headers=headers,
+        )
+
+        assert response.status_code == 404
+
+    # Неавторизованный пользователь.
+    assert client.get(url).status_code == 401
+
+    assert client.post(
+        url,
+        json=decision,
+    ).status_code == 401
+
+    # Запрещённые запросы не создали решений.
+    response = client.get(url, headers=TEACHER)
+
+    assert response.status_code == 200
+    assert response.json() == []

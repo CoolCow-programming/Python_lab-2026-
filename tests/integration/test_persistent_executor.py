@@ -15,6 +15,8 @@ from online_school.adapters.db.models import (
 from online_school.adapters.db.unit_of_work import transaction
 from online_school.domain.analysis import make_report
 from online_school.domain.job import JobStatus
+from online_school.execution.errors import TransientError
+from online_school.execution.retry import RetryPolicy
 from online_school.execution.executor import QueueFullError
 from online_school.execution.idempotency import IdempotencyConflictError
 from online_school.execution.persistent_executor import PersistentJobExecutor
@@ -55,6 +57,12 @@ class ControlledAnalyzer:
             if self.mode == "error":
                 raise RuntimeError("Test analyzer error")
 
+            if self.mode == "transient" or (
+                self.mode == "transient_once"
+                and self.started_count == 1
+            ):
+                raise TransientError("Temporary failure")
+
             await self.release.wait()
 
             return make_report(
@@ -90,6 +98,7 @@ def run_executor(
         concurrency_limit=3,
         queue_limit=20,
         timeout=10.0,
+        retry_policy=None,
     ):
         async def main():
             engine = build_engine(database_config)
@@ -104,6 +113,7 @@ def run_executor(
                 concurrency_limit=concurrency_limit,
                 queue_limit=queue_limit,
                 timeout=timeout,
+                retry_policy=retry_policy,
             )
 
             try:
@@ -342,6 +352,7 @@ def test_analyzer_error(run_executor):
         ) == "PERMANENT_ERROR"
 
         assert await executor.get_report(job.job_id) is None
+        assert analyzer.started_count == 1
 
     run_executor(scenario)
 
@@ -434,3 +445,61 @@ def test_cannot_cancel_completed_job(run_executor):
         assert job.status == JobStatus.SUCCEEDED
 
     run_executor(scenario)
+
+
+def test_transient_retry_success(run_executor):
+    async def scenario(executor, submit):
+        analyzer = ControlledAnalyzer(mode="transient_once")
+        analyzer.release.set()
+
+        result = await submit(analyzer)
+
+        await executor.join()
+
+        job = await executor.get_job(result.job.job_id)
+        report = await executor.get_report(job.job_id)
+
+        assert job.status == JobStatus.SUCCEEDED
+        assert analyzer.started_count == 2
+        assert analyzer.active == 0
+        assert report is not None
+
+    run_executor(
+        scenario,
+        retry_policy=RetryPolicy(
+            max_attempts=3,
+            base_delay=0.01,
+            max_delay=0.02,
+            jitter=0.0,
+        ),
+    )
+
+
+def test_retry_exhausted(run_executor):
+    async def scenario(executor, submit):
+        analyzer = ControlledAnalyzer(mode="transient")
+        analyzer.release.set()
+
+        result = await submit(analyzer)
+
+        await executor.join()
+
+        job = await executor.get_job(result.job.job_id)
+
+        assert job.status == JobStatus.FAILED
+        assert analyzer.started_count == 3
+        assert analyzer.active == 0
+        assert await executor.get_error(
+            job.job_id
+        ) == "TRANSIENT_ERROR"
+        assert await executor.get_report(job.job_id) is None
+
+    run_executor(
+        scenario,
+        retry_policy=RetryPolicy(
+            max_attempts=3,
+            base_delay=0.01,
+            max_delay=0.02,
+            jitter=0.0,
+        ),
+    )

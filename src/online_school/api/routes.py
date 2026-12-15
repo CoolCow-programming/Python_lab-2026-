@@ -20,6 +20,9 @@ from ..domain.errors import (
 
 from ..domain.hashing import submission_hash
 from ..domain.principal import Principal
+from ..domain.decision import TeacherDecision
+from ..domain.principal import Role
+
 
 from ..execution.executor import QueueFullError
 
@@ -29,6 +32,7 @@ from ..execution.idempotency import (
 
 from ..schemas.submission_in import SubmissionInput
 from ..schemas.analysis_in import AnalysisInput
+from ..schemas.decision_in import TeacherDecisionIn
 
 from .auth import get_principal
 
@@ -304,3 +308,83 @@ async def cancel_job(
         "cancelled": True,
         "job": asdict(updated),
     }
+
+
+@router.post("/reports/{report_id}/decisions", status_code=201)
+async def create_teacher_decision(
+    report_id: str,
+    payload: TeacherDecisionIn,
+    request: Request,
+    principal: Principal = Depends(get_principal),
+):
+    if principal.role != Role.TEACHER:
+        raise HTTPException(
+            status_code=403,
+            detail="Решение может принимать только преподаватель",
+        )
+
+    application = get_application(request)
+
+    async with transaction(application.engine) as uow:
+        report = await uow.reports.get(report_id)
+
+        if report is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Отчёт не найден",
+            )
+
+        submission = await uow.submissions.get(
+            report.submission_id
+        )
+
+        if submission is None or not principal.can_access(submission):
+            raise HTTPException(
+                status_code=404,
+                detail="Отчёт не найден",
+            )
+
+        decision = TeacherDecision(
+            report_id=report_id,
+            teacher_id=principal.user_id,
+            outcome=payload.outcome,
+            rationale=payload.rationale,
+        )
+
+        await uow.decisions.add(decision)
+
+    return asdict(decision)
+
+
+@router.get("/reports/{report_id}/decisions")
+async def get_teacher_decisions(
+    report_id: str,
+    request: Request,
+    principal: Principal = Depends(get_principal),
+):
+    application = get_application(request)
+
+    async with transaction(application.engine) as uow:
+        report = await uow.reports.get(report_id)
+
+        if report is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Отчёт не найден",
+            )
+
+        submission = await uow.submissions.get(
+            report.submission_id
+        )
+
+        if submission is None or not principal.can_access(submission):
+            raise HTTPException(
+                status_code=404,
+                detail="Отчёт не найден",
+            )
+
+        decisions = await uow.decisions.get_by_report_id(
+            report_id
+        )
+
+    return [asdict(decision) for decision in decisions]
