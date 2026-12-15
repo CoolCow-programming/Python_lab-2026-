@@ -18,7 +18,16 @@ from online_school.adapters.db.job_repository import (
 from online_school.adapters.db.unit_of_work import transaction
 from online_school.domain.analysis import make_report
 from online_school.domain.job import AnalysisJob, JobStatus
+from online_school.domain.attempt import AttemptStatus
+from online_school.execution.recovery import JobRecoveryService
 from online_school.execution.completion import JobCompletionService
+from online_school.execution.metrics import ExecutionMetricsService
+from online_school.execution.attempt_service import (
+    ExecutionAttemptService,
+)
+from online_school.adapters.db.report_repository import (
+    PostgreSQLReportRepository,
+)
 
 
 @pytest.fixture
@@ -302,8 +311,12 @@ def test_repeated_completion(run_transaction):
             report,
         )
 
-        with pytest.raises(ValueError):
-            await service.succeed(job.job_id, report)
+        repeated = await service.succeed(
+            job.job_id,
+            report,
+        )
+
+        assert repeated == finished
 
         async with transaction(engine) as uow:
             assert await uow.jobs.get(job.job_id) == finished
@@ -403,5 +416,499 @@ def test_unknown_job_cannot_finish(run_transaction):
                 str(uuid4()),
                 JobStatus.FAILED,
             )
+
+    run_transaction(scenario)
+
+
+def test_start_execution_attempt(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        assert attempt.job_id == job.job_id
+        assert attempt.attempt_no == 1
+        assert attempt.status == AttemptStatus.RUNNING
+        assert attempt.finished_at is None
+
+        async with transaction(engine) as uow:
+            saved_job = await uow.jobs.get(job.job_id)
+
+            assert saved_job.status == JobStatus.RUNNING
+
+            assert await uow.attempts.get(
+                attempt.attempt_id
+            ) == attempt
+
+    run_transaction(scenario)
+
+
+def test_cannot_start_two_active_attempts(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        await attempts.start(job.job_id)
+
+        with pytest.raises(RuntimeError):
+            await attempts.start(job.job_id)
+
+        history = await attempts.get_history(job.job_id)
+
+        assert len(history) == 1
+
+    run_transaction(scenario)
+
+
+@pytest.mark.parametrize("status", [
+    AttemptStatus.FAILED,
+    AttemptStatus.TIMED_OUT,
+])
+def test_start_next_attempt(run_transaction, status):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        first = await attempts.start(job.job_id)
+
+        finished = await attempts.finish(
+            job.job_id,
+            first.attempt_id,
+            status,
+            error_code="TRANSIENT_ERROR",
+        )
+
+        second = await attempts.start(job.job_id)
+
+        assert finished.status == status
+        assert finished.finished_at is not None
+        assert finished.duration_ms >= 0
+        assert finished.error_code == "TRANSIENT_ERROR"
+
+        assert second.attempt_no == 2
+        assert second.attempt_id != first.attempt_id
+
+        history = await attempts.get_history(job.job_id)
+
+        assert history == [finished, second]
+
+        async with transaction(engine) as uow:
+            saved_job = await uow.jobs.get(job.job_id)
+
+            assert saved_job.status == JobStatus.RUNNING
+
+    run_transaction(scenario)
+
+
+def test_successful_attempt_completion(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        finished = await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        assert finished.status == JobStatus.SUCCEEDED
+
+        history = await attempts.get_history(job.job_id)
+
+        assert len(history) == 1
+        assert history[0].status == AttemptStatus.SUCCEEDED
+        assert history[0].finished_at is not None
+
+        async with transaction(engine) as uow:
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) == report
+
+    run_transaction(scenario)
+
+
+@pytest.mark.parametrize(
+    ("job_status", "attempt_status"),
+    [
+        (JobStatus.FAILED, AttemptStatus.FAILED),
+        (JobStatus.CANCELLED, AttemptStatus.CANCELLED),
+        (JobStatus.TIMED_OUT, AttemptStatus.TIMED_OUT),
+    ],
+)
+def test_terminal_attempt_completion(
+    run_transaction,
+    job_status,
+    attempt_status,
+):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        finished = await service.finish(
+            job.job_id,
+            job_status,
+            attempt_id=attempt.attempt_id,
+            error_code="TEST_ERROR",
+        )
+
+        assert finished.status == job_status
+
+        history = await attempts.get_history(job.job_id)
+
+        assert len(history) == 1
+        assert history[0].status == attempt_status
+        assert history[0].finished_at is not None
+        assert history[0].error_code == "TEST_ERROR"
+
+        async with transaction(engine) as uow:
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+    run_transaction(scenario)
+
+
+def test_cannot_start_attempt_after_completion(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        with pytest.raises(ValueError):
+            await attempts.start(job.job_id)
+
+    run_transaction(scenario)
+
+
+def test_attempt_completion_rollback(
+    run_transaction,
+    monkeypatch,
+):
+    original_add = PostgreSQLReportRepository.add
+
+    async def broken_add(self, job_id, report):
+        await original_add(self, job_id, report)
+        raise RuntimeError("Simulated storage failure")
+
+    monkeypatch.setattr(
+        PostgreSQLReportRepository,
+        "add",
+        broken_add,
+    )
+
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        with pytest.raises(
+            RuntimeError,
+            match="Simulated storage failure",
+        ):
+            await service.succeed(
+                job.job_id,
+                report,
+                attempt_id=attempt.attempt_id,
+            )
+
+        async with transaction(engine) as uow:
+            saved_job = await uow.jobs.get(job.job_id)
+
+            saved_attempt = await uow.attempts.get(
+                attempt.attempt_id
+            )
+
+            assert saved_job.status == JobStatus.RUNNING
+            assert saved_attempt.status == AttemptStatus.RUNNING
+            assert saved_attempt.finished_at is None
+
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+    run_transaction(scenario)
+
+
+def test_idempotent_attempt_completion(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        first = await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        original_history = await attempts.get_history(
+            job.job_id
+        )
+
+        repeated_report = replace(
+            report,
+            report_id=str(uuid4()),
+        )
+
+        second = await service.succeed(
+            job.job_id,
+            repeated_report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        assert first == second
+
+        assert await attempts.get_history(
+            job.job_id
+        ) == original_history
+
+        async with transaction(engine) as uow:
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) == report
+
+            assert await uow.reports.get(
+                repeated_report.report_id
+            ) is None
+
+    run_transaction(scenario)
+
+
+def test_completion_rejects_wrong_attempt(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        attempt = await attempts.start(job.job_id)
+
+        with pytest.raises(ValueError):
+            await service.succeed(
+                job.job_id,
+                report,
+                attempt_id=str(uuid4()),
+            )
+
+        async with transaction(engine) as uow:
+            saved_attempt = await uow.attempts.get(
+                attempt.attempt_id
+            )
+
+            assert saved_attempt.status == AttemptStatus.RUNNING
+
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+    run_transaction(scenario)
+
+
+def test_concurrent_attempt_start(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+
+        results = await asyncio.gather(
+            attempts.start(job.job_id),
+            attempts.start(job.job_id),
+            return_exceptions=True,
+        )
+
+        errors = [
+            result
+            for result in results
+            if isinstance(result, RuntimeError)
+        ]
+
+        assert len(errors) == 1
+
+        history = await attempts.get_history(job.job_id)
+
+        assert len(history) == 1
+        assert history[0].attempt_no == 1
+
+    run_transaction(scenario)
+
+
+def test_crash_before_result_save(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+        attempt = await attempts.start(job.job_id)
+
+        # Отчёт вычислен, но ещё не сохранён.
+        # Имитируем перезапуск сервиса.
+        recovery = JobRecoveryService(engine)
+        await recovery.recover()
+
+        async with transaction(engine) as uow:
+            recovered_job = await uow.jobs.get(job.job_id)
+            recovered_attempt = await uow.attempts.get(
+                attempt.attempt_id
+            )
+
+            assert recovered_job.status == JobStatus.FAILED
+            assert recovered_attempt.status == (
+                AttemptStatus.INTERRUPTED
+            )
+
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+    run_transaction(scenario)
+
+
+def test_crash_after_result_save(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        attempts = ExecutionAttemptService(engine)
+        attempt = await attempts.start(job.job_id)
+
+        # Результат сохранён, подтверждение потеряно.
+        await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        recovery = JobRecoveryService(engine)
+        await recovery.recover()
+
+        restarted_service = JobCompletionService(engine)
+
+        repeated_report = replace(
+            report,
+            report_id=str(uuid4()),
+        )
+
+        result = await restarted_service.succeed(
+            job.job_id,
+            repeated_report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        assert result.status == JobStatus.SUCCEEDED
+
+        async with transaction(engine) as uow:
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) == report
+
+            assert await uow.reports.get(
+                repeated_report.report_id
+            ) is None
+
+            history = await uow.attempts.get_by_job_id(
+                job.job_id
+            )
+
+            assert len(history) == 1
+            assert history[0].status == AttemptStatus.SUCCEEDED
+
+    run_transaction(scenario)
+
+
+def test_completion_commit_failure(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        from sqlalchemy import event
+
+        attempts = ExecutionAttemptService(engine)
+        attempt = await attempts.start(job.job_id)
+
+        def fail_commit(connection):
+            raise RuntimeError("COMMIT_ERROR")
+
+        event.listen(
+            engine.sync_engine,
+            "commit",
+            fail_commit,
+        )
+
+        try:
+            with pytest.raises(
+                RuntimeError,
+                match="COMMIT_ERROR",
+            ):
+                await service.succeed(
+                    job.job_id,
+                    report,
+                    attempt_id=attempt.attempt_id,
+                )
+        finally:
+            event.remove(
+                engine.sync_engine,
+                "commit",
+                fail_commit,
+            )
+
+        async with transaction(engine) as uow:
+            saved_job = await uow.jobs.get(job.job_id)
+
+            saved_attempt = await uow.attempts.get(
+                attempt.attempt_id
+            )
+
+            assert saved_job.status == JobStatus.RUNNING
+            assert saved_attempt.status == AttemptStatus.RUNNING
+
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+        result = await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=attempt.attempt_id,
+        )
+
+        assert result.status == JobStatus.SUCCEEDED
+
+    run_transaction(scenario)
+
+
+def test_execution_metrics(run_transaction):
+    async def scenario(engine, service, submission, job, report):
+        metrics = ExecutionMetricsService(engine)
+        attempts = ExecutionAttemptService(engine)
+
+        before = await metrics.collect()
+
+        first = await attempts.start(job.job_id)
+
+        await attempts.finish(
+            job.job_id,
+            first.attempt_id,
+            AttemptStatus.FAILED,
+            error_code="TRANSIENT_ERROR",
+        )
+
+        second = await attempts.start(job.job_id)
+
+        await service.succeed(
+            job.job_id,
+            report,
+            attempt_id=second.attempt_id,
+        )
+
+        after = await metrics.collect()
+
+        assert after["total_jobs"] == before["total_jobs"]
+
+        assert after["jobs_by_status"]["succeeded"] == (
+            before["jobs_by_status"]["succeeded"] + 1
+        )
+
+        assert after["total_retries"] == (
+            before["total_retries"] + 1
+        )
+
+        assert after["average_duration_ms"] is not None
+        assert after["average_duration_ms"] >= 0
+
+        assert sum(
+            after["jobs_by_status"].values()
+        ) == after["total_jobs"]
 
     run_transaction(scenario)

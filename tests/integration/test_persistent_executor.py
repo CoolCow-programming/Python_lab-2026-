@@ -337,9 +337,10 @@ def test_analyzer_error(run_executor):
         job = await executor.get_job(result.job.job_id)
 
         assert job.status == JobStatus.FAILED
-        assert "Test analyzer error" in (
-            await executor.get_error(job.job_id)
-        )
+        assert await executor.get_error(
+            job.job_id
+        ) == "PERMANENT_ERROR"
+
         assert await executor.get_report(job.job_id) is None
 
     run_executor(scenario)

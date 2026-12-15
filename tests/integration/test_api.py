@@ -18,6 +18,9 @@ from online_school.api.main import create_app
 from online_school.domain.models import Assignment
 from online_school.domain.principal import Principal, Role
 
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
 
 STUDENT = {"Authorization": "Bearer student-token"}
 OTHER_STUDENT = {"Authorization": "Bearer other-student-token"}
@@ -488,3 +491,45 @@ def test_unknown_analyzer(api):
     )
 
     assert response.status_code == 404
+
+
+def test_health_database_available(api):
+    client, _ = api
+
+    live = client.get("/health/live")
+    ready = client.get("/health/ready")
+
+    assert live.status_code == 200
+    assert live.json() == {"status": "alive"}
+
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready"}
+
+
+def test_health_database_unavailable(api, monkeypatch):
+    client, _ = api
+
+    def fail_connect(self):
+        raise OperationalError(
+            None,
+            None,
+            OSError("Database unavailable"),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            AsyncEngine,
+            "connect",
+            fail_connect,
+        )
+
+        live = client.get("/health/live")
+        ready = client.get("/health/ready")
+
+        assert live.status_code == 200
+        assert live.json() == {"status": "alive"}
+
+        assert ready.status_code == 503
+        assert ready.json() == {"status": "not_ready"}
+
+    assert client.get("/health/ready").status_code == 200

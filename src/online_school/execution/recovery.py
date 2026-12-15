@@ -6,7 +6,8 @@ from ..adapters.db.unit_of_work import transaction
 from ..domain.analysis import AnalysisContext
 from ..domain.job import AnalysisJob, JobStatus
 from ..domain.models import Submission
-
+from ..domain.attempt import AttemptStatus
+from .logging import log_attempt
 
 RESTART_ERROR = "Выполнение прервано перезапуском приложения"
 
@@ -38,9 +39,25 @@ class JobRecoveryService:
 
             for job in jobs:
                 if job.status == JobStatus.RUNNING:
-                    failed = job.transition(
-                        JobStatus.FAILED
+                    history = await uow.attempts.get_by_job_id(
+                        job.job_id
                     )
+
+                    for attempt in history:
+                        if attempt.status == AttemptStatus.RUNNING:
+                            interrupted_attempt = await uow.attempts.finish(
+                                attempt.attempt_id,
+                                AttemptStatus.INTERRUPTED,
+                                error_code="PROCESS_RESTART",
+                            )
+
+                            version = await uow.jobs.get_analyzer_version(
+                                job.job_id
+                            )
+
+                            log_attempt(interrupted_attempt, version)
+
+                    failed = job.transition(JobStatus.FAILED)
 
                     await uow.jobs.update(
                         failed,

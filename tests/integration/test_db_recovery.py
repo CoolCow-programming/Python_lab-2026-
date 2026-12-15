@@ -26,6 +26,10 @@ from online_school.execution.recovery import (
     JobRecoveryService,
     RESTART_ERROR,
 )
+from online_school.domain.attempt import AttemptStatus
+from online_school.execution.attempt_service import (
+    ExecutionAttemptService,
+)
 
 
 @pytest.fixture
@@ -540,5 +544,46 @@ def test_recovery_rollback(run_recovery, monkeypatch):
             assert await uow.jobs.get_error(
                 second.job_id
             ) is None
+
+    run_recovery(scenario)
+
+
+def test_recover_interrupted_attempt(run_recovery):
+    async def scenario(engine, create_job, submission, context):
+        job = await create_job(JobStatus.PENDING)
+
+        attempts = ExecutionAttemptService(engine)
+        attempt = await attempts.start(job.job_id)
+
+        recovery = JobRecoveryService(engine)
+        await recovery.recover()
+
+        async with transaction(engine) as uow:
+            recovered_job = await uow.jobs.get(job.job_id)
+            recovered_attempt = await uow.attempts.get(
+                attempt.attempt_id
+            )
+
+            assert recovered_job.status == JobStatus.FAILED
+
+            assert recovered_attempt.status == (
+                AttemptStatus.INTERRUPTED
+            )
+
+            assert recovered_attempt.error_code == (
+                "PROCESS_RESTART"
+            )
+
+            assert recovered_attempt.finished_at is not None
+
+            assert await uow.reports.get_by_job_id(
+                job.job_id
+            ) is None
+
+        await recovery.recover()
+
+        history = await attempts.get_history(job.job_id)
+
+        assert history == [recovered_attempt]
 
     run_recovery(scenario)

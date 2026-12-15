@@ -93,3 +93,45 @@ analysis_reports = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("payload", JSONB, nullable=False),
 )
+
+execution_attempts = Table(
+    "execution_attempts",
+    metadata,
+    Column("attempt_id", Text, primary_key=True),
+    Column(
+        "job_id",
+        Text,
+        ForeignKey("analysis_jobs.job_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("attempt_no", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("error_code", Text, nullable=True),
+    CheckConstraint(
+        "attempt_no >= 1",
+        name="positive_attempt_no",
+    ),
+    CheckConstraint(
+        "status IN ("
+        "'running', 'succeeded', 'failed', "
+        "'timed_out', 'cancelled', 'interrupted'"
+        ")",
+        name="valid_status",
+    ),
+    CheckConstraint(
+        "(status = 'running' AND finished_at IS NULL) OR "
+        "(status <> 'running' AND finished_at IS NOT NULL)",
+        name="valid_finished_at",
+    ),
+    CheckConstraint(
+        "finished_at IS NULL OR finished_at >= started_at",
+        name="valid_duration",
+    ),
+    UniqueConstraint(
+        "job_id",
+        "attempt_no",
+        name="uq_execution_attempts_job_attempt",
+    ),
+)
